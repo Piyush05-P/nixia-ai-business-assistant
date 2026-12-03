@@ -68,28 +68,26 @@
   [class*="st-key-course_tile_"] { transition: none; }
 }
 
-.st-key-nixia_launcher,
-.st-key-nixia_chat_hint,
 .st-key-nixia_chat_anchor {
   position: fixed;
   right: max(20px, env(safe-area-inset-right));
   z-index: 50;
 }
 .st-key-nixia_launcher {
-  bottom: max(20px, env(safe-area-inset-bottom));
+  position: fixed;
+  top: max(56px, calc(env(safe-area-inset-top) + 48px));
+  right: max(20px, env(safe-area-inset-right));
+  z-index: 50;
   width: max-content !important;
 }
 .st-key-nixia_launcher button {
-  width: 52px;
-  height: 52px;
-  min-height: 52px;
-  padding: 0;
-  border-radius: 50%;
-  box-shadow: 0 3px 12px #20212c33;
-  animation: nixia-pop 5s ease-in-out infinite;
+  min-height: 44px;
+  padding-inline: 1rem;
+  border-radius: 999px;
+  box-shadow: 0 3px 12px #20212c2e;
+  font-weight: 800;
 }
-.st-key-nixia_launcher button p,
-.st-key-nixia_dismiss_hint button p,
+.st-key-nixia_launcher button p { font-weight: 800; white-space: nowrap; }
 .st-key-close_nixia_chat button p {
   position: absolute;
   width: 1px;
@@ -98,22 +96,7 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-@keyframes nixia-pop {
-  0%, 78%, 100% { transform: translateY(0); }
-  86% { transform: translateY(-4px); }
-  93% { transform: translateY(0); }
-}
-.st-key-nixia_chat_hint {
-  bottom: max(82px, calc(env(safe-area-inset-bottom) + 62px));
-  width: max-content !important;
-  background: #fff;
-  border: 1px solid var(--sp-border);
-  border-radius: 8px;
-  padding: 3px 6px 3px 9px;
-  box-shadow: 0 2px 8px #20212c14;
-}
-.st-key-nixia_chat_hint p { margin: 0; font-size: .8rem; }
-.st-key-nixia_dismiss_hint button, .st-key-close_nixia_chat button {
+.st-key-close_nixia_chat button {
   min-height: 26px;
   padding: 2px 4px;
 }
@@ -159,7 +142,4 @@
 .st-key-nixia_chat_messages p { font-size: .87rem; }
 .st-key-nixia_clear_chat button { min-height: 25px; padding-block: 0; }
 .st-key-nixia_clear_chat button p { font-size: .75rem; }
-@media (prefers-reduced-motion: reduce) {
-  .st-key-nixia_launcher button { animation: none; }
-}
 

@@ -22,10 +22,6 @@ def set_chat_open(is_open: bool) -> None:
     st.session_state.nixia_chat_open = is_open
 
 
-def dismiss_hint() -> None:
-    st.session_state.nixia_hint_dismissed = True
-
-
 def clear_chat() -> None:
     """Clear shared chat text and private advisor references."""
     st.session_state.business_chat_history.clear()
@@ -97,13 +93,6 @@ def show_recommendations(reply: AdvisorReply, courses: dict[int, dict], turn: in
 def show_chat_widget() -> None:
     """Render the launcher and, on request, its overlay chat."""
     is_open = st.session_state.get("nixia_chat_open", False)
-    if not is_open and not st.session_state.get("nixia_hint_dismissed"):
-        with st.container(key="nixia_chat_hint", horizontal=True,
-                          vertical_alignment="center", gap="xsmall"):
-            st.markdown("Can we help?")
-            st.button("Dismiss chat hint", icon=":material/close:", type="tertiary",
-                      key="nixia_dismiss_hint", on_click=dismiss_hint)
-
     with st.container(key="nixia_launcher", width="content"):
         st.button(
             "Minimize Nixia chat" if is_open else "Open Nixia chat",
