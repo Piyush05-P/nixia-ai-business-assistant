@@ -10,7 +10,14 @@ from ui.catalogue import enquire, open_course
 from ui.chat_controls import allow_request, show_message
 from utils.validators import MAX_QUESTION_CHARS, validate_question
 
-GREETING = "Hii! I'm Nixia. How may I help you?"
+GREETING = """Hii! I'm Nixia. What may I help you with?
+
+Choose a path by number, or just ask me a question:
+1. Build an AI Learning Roadmap
+2. Explore Courses
+3. Course Enquiry
+4. Get a course recommendation
+5. Ask me about a topic"""
 ACTION_PAGES = {
     "courses": ("pages/courses.py", "Explore Courses"),
     "roadmap": ("pages/roadmap.py", "Open Learning Roadmap"),
@@ -41,9 +48,10 @@ def submit_advisor_question(question, history, cards, context, conversation) -> 
         question = validate_question(question)
         with conversation:
             show_message("user", question, compact_key="pending")
-            with st.spinner("Checking the catalogue..."):
+            with st.spinner("Thinking..."):
                 reply = advise(
                     question, previous_ids=context[0], focused_id=context[1],
+                    conversation=history,
                     invoke=advisor_invoke,
                 )
     except (ValueError, CourseError, llm_service.ChatError) as error:

@@ -118,7 +118,10 @@ def test_floating_chat_opens_in_place_and_shares_history(workspace, monkeypatch)
     assert not any(item.value == "Can we help?" for item in app.markdown)
     click(app, "Open Nixia chat")
     assert not app.exception and app.title[0].value == "Your next skill starts here."
-    assert app.chat_message[0].markdown[0].value == "Hii! I'm Nixia. How may I help you?"
+    greeting = app.chat_message[0].markdown[0].value
+    assert "What may I help you with?" in greeting
+    assert "1. Build an AI Learning Roadmap" in greeting
+    assert "5. Ask me about a topic" in greeting
     app.chat_input(key="nixia_quick_question").set_value("What is revenue?").run()
     assert app.chat_message[-1].markdown[0].value == "A sample reply."
     click(app, "Minimize")
