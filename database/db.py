@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Iterator
 
+from database.remote_adapter import RemoteConnection
 from database.seed_courses import seed_courses
 
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "data" / "business_assistant.db"
@@ -22,11 +23,73 @@ LEAD_COLUMNS = (
 )
 
 
+def _turso_credentials() -> tuple[str, str] | None:
+    """Return configured Turso credentials or raise on partial configuration."""
+    url = os.getenv("TURSO_DATABASE_URL", "").strip()
+    token = os.getenv("TURSO_AUTH_TOKEN", "").strip()
+    if bool(url) != bool(token):
+        raise sqlite3.OperationalError(
+            "Turso configuration requires both TURSO_DATABASE_URL and TURSO_AUTH_TOKEN."
+        )
+    return (url, token) if url else None
+
+
+def uses_turso() -> bool:
+    """Whether database operations are configured for the remote Turso database."""
+    return _turso_credentials() is not None
+
+
+def _raise_remote_error(error: Exception) -> None:
+    """Translate remote-driver errors into the sqlite3 errors used by services."""
+    import libsql
+
+    detail = str(error).upper()
+    is_constraint = isinstance(error, libsql.IntegrityError) or any(
+        marker in detail for marker in ("SQLITE_CONSTRAINT", "CONSTRAINT FAILED")
+    )
+    if is_constraint:
+        raise sqlite3.IntegrityError("Turso rejected a database constraint.") from None
+    raise sqlite3.OperationalError("Turso database operation failed.") from None
+
+
 @contextmanager
 def connection(
     path: DatabasePath = None, *, write: bool = False
-) -> Iterator[sqlite3.Connection]:
-    """Open a SQLite connection and commit or roll back before closing."""
+) -> Iterator[sqlite3.Connection | RemoteConnection]:
+    """Open the configured database and commit or roll back before closing."""
+    credentials = _turso_credentials()
+    if credentials:
+        try:
+            import libsql
+        except ImportError:
+            raise sqlite3.OperationalError(
+                "Turso is configured but the database driver is not installed."
+            ) from None
+
+        try:
+            conn = libsql.connect(
+                database=credentials[0], auth_token=credentials[1]
+            )
+        except libsql.Error as error:
+            _raise_remote_error(error)
+        except OSError:
+            raise sqlite3.OperationalError("Turso database is unavailable.") from None
+        except (TypeError, ValueError):
+            raise sqlite3.OperationalError("Turso configuration is invalid.") from None
+        try:
+            remote_conn = RemoteConnection(conn)
+            remote_conn.row_factory = sqlite3.Row
+            with closing(remote_conn), remote_conn:
+                remote_conn.execute("PRAGMA foreign_keys = ON")
+                if write:
+                    remote_conn.execute("BEGIN IMMEDIATE")
+                yield remote_conn
+        except libsql.Error as error:
+            _raise_remote_error(error)
+        except OSError:
+            raise sqlite3.OperationalError("Turso database is unavailable.") from None
+        return
+
     target = Path(path if path is not None else (
         os.getenv("LEADS_DB_PATH") or DEFAULT_PATH
     )).expanduser()
@@ -94,7 +157,7 @@ def initialize(path: DatabasePath = None) -> None:
             SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'activity_logs'
         """).fetchone() and not conn.execute("""
             SELECT 1 FROM sqlite_master WHERE type = 'index'
-                AND name = 'activity_one_score'
+                AND name = 'activity_email_event_support'
         """).fetchone()
         if legacy_activity:
             conn.execute("ALTER TABLE activity_logs RENAME TO activity_logs_legacy")
@@ -103,7 +166,11 @@ def initialize(path: DatabasePath = None) -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 lead_id INTEGER NOT NULL REFERENCES leads(id),
                 event_type TEXT NOT NULL
-                    CHECK (event_type IN ('LEAD_CREATED', 'LEAD_SCORED', 'LEAD_STATUS_UPDATED')),
+                    CHECK (event_type IN (
+                        'LEAD_CREATED', 'LEAD_SCORED', 'LEAD_STATUS_UPDATED',
+                        'ENQUIRY_CONFIRMATION_EMAIL_SENT',
+                        'ENQUIRY_CONFIRMATION_EMAIL_FAILED'
+                    )),
                 description TEXT NOT NULL,
                 created_at TEXT NOT NULL
             )
@@ -130,6 +197,10 @@ def initialize(path: DatabasePath = None) -> None:
         conn.execute("""
             CREATE INDEX IF NOT EXISTS activity_lead_created
             ON activity_logs (lead_id, created_at DESC, id DESC)
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS activity_email_event_support
+            ON activity_logs (event_type)
         """)
 
 
@@ -176,6 +247,20 @@ def insert_if_new(
 def get_lead(lead_id: int, path: DatabasePath = None) -> dict | None:
     with connection(path) as conn:
         row = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def get_enquiry_confirmation_data(
+    lead_id: int, path: DatabasePath = None
+) -> dict | None:
+    """Read only the committed fields required by the customer confirmation."""
+    with connection(path) as conn:
+        row = conn.execute("""
+            SELECT leads.id, leads.full_name, leads.email, leads.experience_level,
+                   leads.preferred_timeline, courses.title AS course_title
+            FROM leads LEFT JOIN courses ON courses.id = leads.course_id
+            WHERE leads.id = ?
+        """, (lead_id,)).fetchone()
         return dict(row) if row else None
 
 
@@ -235,20 +320,39 @@ def search_leads(
 ) -> list[dict]:
     """Find literal text matches within the requested status and page."""
     with connection(path) as conn:
-        conn.create_function("casefold", 1, str.casefold, deterministic=True)
+        remote = uses_turso()
+        if not remote:
+            conn.create_function("casefold", 1, str.casefold, deterministic=True)
+        limit_clause = "" if remote else "LIMIT :limit OFFSET :offset"
+        search_clause = (
+            "AND (:search = '' OR 1 = 1)" if remote else
+            "AND (:search = '' OR instr(casefold(leads.full_name), :search) > 0 "
+            "OR instr(casefold(leads.email), :search) > 0 "
+            "OR instr(casefold(leads.area_of_interest), :search) > 0)"
+        )
+        parameters = {
+            "status": status, "search": search.casefold(),
+            "course": course_id, "priority": priority,
+        }
+        if not remote:
+            parameters.update({"limit": limit, "offset": offset})
         rows = conn.execute("""
             SELECT leads.*, courses.title AS course_title
             FROM leads LEFT JOIN courses ON courses.id = leads.course_id
             WHERE (:status IS NULL OR leads.status = :status)
               AND (:course IS NULL OR leads.course_id = :course)
               AND (:priority IS NULL OR leads.lead_priority = :priority)
-              AND (:search = '' OR instr(casefold(leads.full_name), :search) > 0
-                OR instr(casefold(leads.email), :search) > 0
-                OR instr(casefold(leads.area_of_interest), :search) > 0)
-            ORDER BY leads.id DESC LIMIT :limit OFFSET :offset
-        """, {"status": status, "search": search.casefold(),
-              "limit": limit, "offset": offset, "course": course_id, "priority": priority})
-        return [dict(row) for row in rows]
+        """ + search_clause + " ORDER BY leads.id DESC " + limit_clause, parameters)
+        results = [dict(row) for row in rows]
+        if remote:
+            if search:
+                needle = search.casefold()
+                results = [row for row in results if any(
+                    needle in str(row.get(field) or "").casefold()
+                    for field in ("full_name", "email", "area_of_interest")
+                )]
+            return results[offset:offset + limit]
+        return results
 
 
 def query_courses(
@@ -258,23 +362,35 @@ def query_courses(
 ) -> list[dict]:
     """Look up active catalogue records using bound filter values."""
     with connection(path) as conn:
-        conn.create_function("casefold", 1, str.casefold, deterministic=True)
+        remote = uses_turso()
+        if not remote:
+            conn.create_function("casefold", 1, str.casefold, deterministic=True)
+        search_clause = (
+            "AND (:search = '' OR 1 = 1)" if remote else
+            "AND (:search = '' OR instr(casefold(title), :search) > 0 "
+            "OR instr(casefold(skills), :search) > 0)"
+        )
         rows = conn.execute("""
             SELECT * FROM courses WHERE is_active = 1
               AND (:category IS NULL OR category = :category)
               AND (:level IS NULL OR difficulty = :level)
               AND (:price IS NULL OR price <= :price)
               AND (:hours IS NULL OR duration_hours <= :hours)
-              AND (:search = '' OR instr(casefold(title), :search) > 0
-                OR instr(casefold(skills), :search) > 0)
+        """ + search_clause + """
             ORDER BY CASE WHEN :sort = 'price' THEN price END,
                      CASE WHEN :sort = 'duration' THEN duration_hours END, title, id
-            LIMIT 100
         """, {
             "category": category, "level": difficulty, "price": max_price,
             "hours": max_hours, "search": search.casefold(), "sort": sort,
         })
-        return [dict(row) for row in rows]
+        results = [dict(row) for row in rows]
+        if remote and search:
+            needle = search.casefold()
+            results = [row for row in results if any(
+                needle in str(row.get(field) or "").casefold()
+                for field in ("title", "skills")
+            )]
+        return results[:100]
 
 
 def active_course(conn: sqlite3.Connection, course_id: int) -> dict | None:
