@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+import threading
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,6 +22,9 @@ LEAD_COLUMNS = (
     ("lead_score", "INTEGER CHECK (lead_score BETWEEN 0 AND 100)"),
     ("lead_priority", "TEXT CHECK (lead_priority IN ('High', 'Medium', 'Low'))"),
 )
+_INITIALIZATION_LOCK = threading.RLock()
+_INITIALIZED_DATABASES: dict[tuple, int | None] = {}
+_INITIALIZED_DATABASE_REVISIONS: dict[tuple, tuple] = {}
 
 
 def _turso_credentials() -> tuple[str, str] | None:
@@ -37,6 +41,58 @@ def _turso_credentials() -> tuple[str, str] | None:
 def uses_turso() -> bool:
     """Whether database operations are configured for the remote Turso database."""
     return _turso_credentials() is not None
+
+
+def database_identity(path: DatabasePath = None) -> tuple:
+    """Return a non-secret identity that changes when a SQLite file is replaced."""
+    credentials = _turso_credentials()
+    if credentials:
+        return ("turso", credentials[0])
+
+    target = Path(path if path is not None else (
+        os.getenv("LEADS_DB_PATH") or DEFAULT_PATH
+    )).expanduser().resolve()
+    try:
+        details = target.stat()
+    except FileNotFoundError:
+        return ("sqlite", str(target), None)
+    replacement_marker = getattr(details, "st_birthtime_ns", None)
+    if replacement_marker is None and os.name == "nt":
+        replacement_marker = details.st_ctime_ns
+    return (
+        "sqlite", str(target), details.st_dev, details.st_ino, replacement_marker,
+    )
+
+
+def catalogue_cache_identity(path: DatabasePath = None) -> tuple:
+    """Return a database-scoped catalogue key with a local-write revision marker."""
+    identity = database_identity(path)
+    if identity[0] == "turso":
+        return identity, None
+
+    target = Path(identity[1])
+    revision = []
+    for sidecar in (target, target.with_name(target.name + "-wal")):
+        try:
+            details = sidecar.stat()
+            revision.append((details.st_size, details.st_mtime_ns))
+        except FileNotFoundError:
+            revision.append(None)
+    return identity, tuple(revision)
+
+
+def _sqlite_file_revision(path: DatabasePath = None) -> tuple:
+    """Read local database and WAL metadata without opening a connection."""
+    identity = database_identity(path)
+    target = Path(identity[1])
+    revision = []
+    for file_path in (target, target.with_name(target.name + "-wal")):
+        try:
+            details = file_path.stat()
+            revision.append((details.st_size, details.st_mtime_ns))
+        except FileNotFoundError:
+            revision.append(None)
+    return tuple(revision)
 
 
 def _raise_remote_error(error: Exception) -> None:
@@ -103,7 +159,45 @@ def connection(
 
 
 def initialize(path: DatabasePath = None) -> None:
-    """Create the schema without changing any existing rows."""
+    """Initialize each database once per process, retrying if initialization fails."""
+    with _INITIALIZATION_LOCK:
+        identity = database_identity(path)
+        if identity[0] == "turso":
+            if identity in _INITIALIZED_DATABASES:
+                return
+        else:
+            revision = _sqlite_file_revision(path)
+            if identity in _INITIALIZED_DATABASES:
+                if _INITIALIZED_DATABASE_REVISIONS.get(identity) == revision:
+                    return
+                # A file change may be an ordinary data write or a schema change.
+                # Check SQLite's schema counter only after the cheap metadata check.
+                current_version = _sqlite_schema_version(path)
+                if _INITIALIZED_DATABASES[identity] == current_version:
+                    _INITIALIZED_DATABASE_REVISIONS[identity] = _sqlite_file_revision(path)
+                    return
+        initialized_version = _initialize_schema(path)
+        # The schema helper returns only after its connection context committed.
+        initialized_identity = database_identity(path)
+        if initialized_identity[0] == "sqlite":
+            version = (
+                initialized_version if initialized_version is not None
+                else _sqlite_schema_version(path)
+            )
+            _INITIALIZED_DATABASES[initialized_identity] = version
+            _INITIALIZED_DATABASE_REVISIONS[initialized_identity] = _sqlite_file_revision(path)
+        else:
+            _INITIALIZED_DATABASES[initialized_identity] = None
+
+
+def _sqlite_schema_version(path: DatabasePath = None) -> int:
+    """Read SQLite's local schema counter without running schema initialization."""
+    with connection(path) as conn:
+        return int(conn.execute("PRAGMA schema_version").fetchone()[0])
+
+
+def _initialize_schema(path: DatabasePath = None) -> int | None:
+    """Create or migrate the schema without changing existing rows."""
     with connection(path, write=True) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS courses (
@@ -202,6 +296,20 @@ def initialize(path: DatabasePath = None) -> None:
             CREATE INDEX IF NOT EXISTS activity_email_event_support
             ON activity_logs (event_type)
         """)
+        schema_version = (
+            None if _turso_credentials()
+            else int(conn.execute("PRAGMA schema_version").fetchone()[0])
+        )
+    return schema_version
+
+
+def active_courses(path: DatabasePath = None) -> list[dict]:
+    """Return the complete active catalogue in stable order without initializing it."""
+    with connection(path) as conn:
+        rows = conn.execute("""
+            SELECT * FROM courses WHERE is_active = 1 ORDER BY title, id
+        """)
+        return [dict(row) for row in rows]
 
 
 def insert_if_new(
