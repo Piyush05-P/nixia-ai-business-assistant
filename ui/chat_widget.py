@@ -10,14 +10,7 @@ from ui.catalogue import enquire, open_course
 from ui.chat_controls import allow_request, show_message
 from utils.validators import MAX_QUESTION_CHARS, validate_question
 
-GREETING = """Hii! I'm Nixia. What may I help you with?
-
-Choose a path by number, or just ask me a question:
-1. Build an AI Learning Roadmap
-2. Explore Courses
-3. Course Enquiry
-4. Get a course recommendation
-5. Ask me about a topic"""
+GREETING = "Hii! I'm Nixia. What may I help you with? Choose a path below or ask me a question."
 ACTION_PAGES = {
     "courses": ("pages/courses.py", "Explore Courses"),
     "roadmap": ("pages/roadmap.py", "Open Learning Roadmap"),
@@ -141,6 +134,36 @@ def show_chat_widget() -> None:
             )
             with conversation:
                 show_message("assistant", GREETING, compact_key="greeting")
+                if not history:
+                    with st.container(key="nixia_start_options", gap="xsmall"):
+                        if st.button(
+                            "1 · Build an AI Learning Roadmap",
+                            key="nixia_start_roadmap", width="stretch",
+                        ):
+                            set_chat_open(False)
+                            st.switch_page("pages/roadmap.py")
+                        if st.button(
+                            "2 · Explore Courses", key="nixia_start_explore", width="stretch",
+                        ):
+                            set_chat_open(False)
+                            st.session_state.pop("course_detail", None)
+                            st.session_state.catalogue_prefill = {}
+                            st.switch_page("pages/courses.py")
+                        if st.button(
+                            "3 · Course Enquiry", key="nixia_start_enquiry", width="stretch",
+                        ):
+                            set_chat_open(False)
+                            st.switch_page("pages/lead_form.py")
+                        if st.button(
+                            "4 · Get a course recommendation",
+                            key="nixia_start_recommendation", width="stretch",
+                        ):
+                            submit_advisor_question("4", history, cards, context, conversation)
+                        if st.button(
+                            "5 · Ask me about a topic", key="nixia_start_topic", width="stretch",
+                        ):
+                            set_chat_open(False)
+                            st.switch_page("pages/chatbot.py")
                 for index, (question, reply) in enumerate(history):
                     show_message("user", question, compact_key=f"question_{index}")
                     show_message("assistant", reply, compact_key=f"reply_{index}")
