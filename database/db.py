@@ -136,8 +136,8 @@ def connection(
             remote_conn = RemoteConnection(conn)
             remote_conn.row_factory = sqlite3.Row
             with closing(remote_conn), remote_conn:
-                remote_conn.execute("PRAGMA foreign_keys = ON")
                 if write:
+                    remote_conn.execute("PRAGMA foreign_keys = ON")
                     remote_conn.execute("BEGIN IMMEDIATE")
                 yield remote_conn
         except libsql.Error as error:
@@ -165,6 +165,11 @@ def initialize(path: DatabasePath = None) -> None:
         if identity[0] == "turso":
             if identity in _INITIALIZED_DATABASES:
                 return
+            if _remote_schema_initialized(path):
+                # This index is created last inside the schema transaction. Its
+                # presence means migrations and course seeding committed earlier.
+                _INITIALIZED_DATABASES[identity] = None
+                return
         else:
             revision = _sqlite_file_revision(path)
             if identity in _INITIALIZED_DATABASES:
@@ -188,6 +193,15 @@ def initialize(path: DatabasePath = None) -> None:
             _INITIALIZED_DATABASE_REVISIONS[initialized_identity] = _sqlite_file_revision(path)
         else:
             _INITIALIZED_DATABASES[initialized_identity] = None
+
+
+def _remote_schema_initialized(path: DatabasePath = None) -> bool:
+    """Check the transactional schema-completion marker with one remote query."""
+    with connection(path) as conn:
+        return conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+            ("activity_email_event_support",),
+        ).fetchone() is not None
 
 
 def _sqlite_schema_version(path: DatabasePath = None) -> int:

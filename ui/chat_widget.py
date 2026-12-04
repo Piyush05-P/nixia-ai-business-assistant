@@ -1,10 +1,10 @@
 """Compact Nixia chat using the existing session history and request pipeline."""
 
+from __future__ import annotations
+
 import streamlit as st
 
 from config import get_google_api_key
-from services import llm_service
-from services.course_advisor import AdvisorReply, advise
 from services.course_service import CourseError, list_courses
 from ui.catalogue import enquire, open_course
 from ui.chat_controls import allow_request, show_message
@@ -16,6 +16,13 @@ ACTION_PAGES = {
     "roadmap": ("pages/roadmap.py", "Open Learning Roadmap"),
     "enquiry": ("pages/lead_form.py", "Open Course Enquiry"),
 }
+
+
+def advise(*args, **kwargs):
+    """Load the course advisor only when the user submits a chat question."""
+    from services.course_advisor import advise as course_advisor
+
+    return course_advisor(*args, **kwargs)
 
 
 def set_chat_open(is_open: bool) -> None:
@@ -30,6 +37,8 @@ def clear_chat() -> None:
 
 def advisor_invoke(messages, **kwargs):
     """Count each Gemini call, including intent extraction and selection."""
+    from services import llm_service
+
     if not allow_request():
         raise llm_service.ChatError("Chat request limit reached. Try again in a minute.")
     return llm_service.invoke_model(messages, **kwargs)
@@ -37,6 +46,8 @@ def advisor_invoke(messages, **kwargs):
 
 def submit_advisor_question(question, history, cards, context, conversation) -> None:
     """Record a validated advisor turn without changing the shared text format."""
+    from services import llm_service
+
     try:
         question = validate_question(question)
         with conversation:

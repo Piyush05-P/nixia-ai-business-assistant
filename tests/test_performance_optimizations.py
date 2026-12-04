@@ -1,5 +1,6 @@
 """Initialization and public catalogue cache regression coverage."""
 
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -102,6 +103,72 @@ def test_recreated_sqlite_path_is_initialized_again(tmp_path, monkeypatch):
     assert len(schema_calls) == 2
     with db.connection(path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM courses").fetchone()[0] == 18
+
+
+@pytest.mark.parametrize("marker_exists", [True, False])
+def test_remote_schema_marker_skips_or_runs_initialization(monkeypatch, marker_exists):
+    monkeypatch.setenv("TURSO_DATABASE_URL", "libsql://synthetic.example")
+    monkeypatch.setenv("TURSO_AUTH_TOKEN", "synthetic-token")
+    monkeypatch.setattr(db, "_INITIALIZED_DATABASES", {})
+    connections = []
+    schema_calls = []
+
+    class Cursor:
+        def fetchone(self):
+            return (1,) if marker_exists else None
+
+    class Connection:
+        def execute(self, _sql, _parameters=()):
+            return Cursor()
+
+    @contextmanager
+    def fake_connection(_path=None, *, write=False):
+        connections.append(write)
+        yield Connection()
+
+    monkeypatch.setattr(db, "connection", fake_connection)
+    monkeypatch.setattr(
+        db, "_initialize_schema", lambda path=None: schema_calls.append(path)
+    )
+
+    db.initialize()
+    db.initialize()
+
+    assert connections == [False]
+    assert schema_calls == ([] if marker_exists else [None])
+
+
+def test_remote_read_connection_skips_foreign_key_setup_but_writes_keep_it(
+    monkeypatch,
+):
+    import libsql
+
+    monkeypatch.setenv("TURSO_DATABASE_URL", "libsql://synthetic.example")
+    monkeypatch.setenv("TURSO_AUTH_TOKEN", "synthetic-token")
+    statements = []
+
+    class FakeConnection:
+        def execute(self, statement, _parameters=()):
+            statements.append(statement)
+            return None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(libsql, "connect", lambda **_kwargs: FakeConnection())
+    with db.connection():
+        pass
+    assert statements == []
+
+    with db.connection(write=True):
+        pass
+    assert statements == ["PRAGMA foreign_keys = ON", "BEGIN IMMEDIATE"]
 
 
 def test_course_catalogue_is_cached_by_database_and_filters_from_cached_rows(
